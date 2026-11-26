@@ -103,6 +103,10 @@
   tr.track { cursor: pointer; }
   tr.track:hover td { background: var(--accent-soft); }
   .tlink { color: var(--accent); }
+  tr.track.solo-duck td { background: rgba(239,68,68,.16); }                       /* only mediocre_man has the Duck Medal */
+  tr.track.solo-duck td:first-child { box-shadow: inset 3px 0 0 #ef4444; }
+  tr.track.solo-duck:hover td { background: rgba(239,68,68,.28); }
+  .solo-note { font-size: 12px; padding: 8px 12px 0; }
   .overlay { position: fixed; inset: 0; z-index: 60; background: rgba(0,0,0,.55); display: flex; align-items: center;
              justify-content: center; padding: 16px; }
   .modal { background: var(--card); border: 1px solid var(--line); border-radius: 14px; width: min(460px, 100%);
@@ -197,6 +201,23 @@ const DATA = window.SITE_DATA.data;
 const EVENTS = window.SITE_DATA.events;   // new STMs detected by the daily update (see update.py)
 const META = window.SITE_DATA.meta;       // update timestamps
 const DUCKS = window.SITE_DATA.ducks || {};   // track name -> duck time in ms (ducks.csv); faster than the STM
+// A Duck Medal needs a time that actually BEATS the duck time; equalling it does not count (unlike the STM).
+const beatsDuck = (t, v) => t.duck != null && (t.mode === "score" ? v > t.duck : v < t.duck);
+// mediocre_man: exchange name on tmx, game login on United Ladder (his times match the UL login "judge-judy").
+const SOLO_DUCK = { tmx: p => p.name.toLowerCase() === "mediocre_man", ul: p => p.id === "judge-judy" };
+// Tracks highlighted in the Tracks view: mediocre_man has the Duck Medal on at least one source (exchange or United
+// Ladder) and nobody else has it on either source.
+let soloAll = null;
+function soloTracks() {
+  if (soloAll) return soloAll;
+  const st = {};
+  for (const [s] of SOURCES) for (const t of getAll(s).tracks) {
+    if (t.duck == null) continue;
+    const x = st[t.name] || (st[t.name] = { him: false, others: false });
+    x.him = x.him || t.duckHim; x.others = x.others || t.duckOthers;
+  }
+  return (soloAll = new Set(Object.keys(st).filter(n => st[n].him && !st[n].others)));
+}
 const $ = (s) => document.querySelector(s);
 const fmt = (ms) => { const m = Math.floor(ms / 60000), s = (ms % 60000) / 1000;
   return m ? `${m}:${s.toFixed(2).padStart(5, "0")}` : s.toFixed(2); };
@@ -251,6 +272,14 @@ function merge(sets, source) {
   }
   const players = [...byId.values()].map(p => ({ ...p, count: Object.keys(p.times).length }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  // who has each Duck Medal in this source: mediocre_man and/or anybody else (see soloTracks)
+  const isSolo = SOLO_DUCK[source];
+  for (const t of tracks) {
+    if (t.duck == null) continue;
+    const holders = players.filter(p => p.times[t.name] != null && beatsDuck(t, p.times[t.name]));
+    t.duckHim = holders.some(isSolo);
+    t.duckOthers = holders.some(p => !isSolo(p));
+  }
   return { label: "All", tracks, players };
 }
 
@@ -333,7 +362,7 @@ function renderPlayers(q) {
     tbody.append(tr);
     if (open.has(p.id)) {
       const chip = (name, v, miss, far) => {
-        const t = tmap[name], duck = !miss && t.duck != null && within(t, v, t.duck);   // at or under the Duck Medal time
+        const t = tmap[name], duck = !miss && beatsDuck(t, v);   // beats the Duck Medal time
         return el("a", { className: "chip" + (miss ? " miss" : "") + (far != null ? ` tier${far}` : "") + (duck ? " duck" : ""),
           href: link(t), target: "_blank", rel: "noopener" },
           ...(duck ? [el("i", { className: "dk" })] : []),
@@ -380,7 +409,7 @@ function renderTracks(q) {
                                  : a[sort.key] - b[sort.key]) || i - j).map(([t]) => t);
   }
   const tbody = el("tbody");
-  rows.forEach(t => tbody.append(el("tr", { className: "track", tabIndex: 0, onclick: () => openTrack(t),
+  rows.forEach(t => tbody.append(el("tr", { className: "track" + (soloTracks().has(t.name) ? " solo-duck" : ""), tabIndex: 0, onclick: () => openTrack(t),
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTrack(t); } } },
     el("td", {}, el("span", { className: "tlink", textContent: t.name })),
     el("td", { className: "num", textContent: fv(t, t.set) }),
@@ -389,7 +418,10 @@ function renderTracks(q) {
     el("td", { className: "num", textContent: fmtPps(t) }))));
   if (!rows.length) return [el("div", { className: "empty", textContent: "No matching tracks." })];
   const th = (label, key, cls = "num") => sortTh(label, key, sort, cls, key === "name");
-  return [el("table", {}, el("thead", {}, el("tr", {},
+  const solo = rows.filter(t => soloTracks().has(t.name)).length;
+  return [...(solo ? [el("div", { className: "muted solo-note", textContent:
+      `Highlighted in red: ${solo} ${solo === 1 ? "track where" : "tracks where"} only mediocre_man has the Duck Medal (checked on both United Ladder and the exchange).` })] : []),
+    el("table", {}, el("thead", {}, el("tr", {},
     th("Track", "name", ""), el("th", { className: "num", textContent: "STM" }),
     th(source === "ul" ? "Records" : "Replays", "replays"), th("Beat it", "beaten_by"),
     th("Players/STM", "pps"))), tbody)];
@@ -496,7 +528,7 @@ function achievementData(level) {
     for (const tg of tags) { let c = 0; for (const name of qual) if (tg.names.has(name)) c++; n[tg.id] = c; }
     // ducks: tracks where the player is at or under the duck time (always an STM result, so it is in p.times)
     let ducks = 0;
-    for (const name in p.times) { const t = tmap[name]; if (t && t.duck != null && within(t, p.times[name], t.duck)) ducks++; }
+    for (const name in p.times) { const t = tmap[name]; if (t && beatsDuck(t, p.times[name])) ducks++; }
     return { id: p.id, name: p.name, nick: p.nick, n, ducks };
   });
   return (ach[level] = { tags, players, duckTotal: all.tracks.filter(t => t.duck != null).length });
@@ -547,7 +579,7 @@ function showDuckPop(t, list, anchor) {
   if (!duckPop) { duckPop = el("div", { className: "duckpop", hidden: true }); document.body.append(duckPop); }
   const MAX = 25;
   duckPop.replaceChildren(
-    el("div", { className: "dhead", textContent: list.length ? `Players with the Duck Medal (${fv(t, t.duck)} or better)` : "Nobody has the Duck Medal yet" }),
+    el("div", { className: "dhead", textContent: list.length ? `Players with the Duck Medal (faster than ${fv(t, t.duck)})` : "Nobody has the Duck Medal yet" }),
     ...list.slice(0, MAX).map(([name, v]) => el("div", { className: "drow" }, el("span", { textContent: name }), el("b", { textContent: fv(t, v) }))),
     ...(list.length > MAX ? [el("div", { className: "dhead", textContent: `+${list.length - MAX} more` })] : []));
   duckPop.hidden = false;
@@ -566,7 +598,7 @@ function openTrack(t) {
     ...(hint ? [el("span", { className: "muted", textContent: hint })] : []));
   const lim = (f) => fv(t, medalLimit(t, f));
   // players at or under the duck time, best first; shown in a hover list on the Ducks row
-  const duckList = t.duck == null ? [] : all.players.filter(p => p.times[t.name] != null && within(t, p.times[t.name], t.duck))
+  const duckList = t.duck == null ? [] : all.players.filter(p => p.times[t.name] != null && beatsDuck(t, p.times[t.name]))
     .map(p => [p.name, p.times[t.name]]).sort((a, b) => t.mode === "score" ? b[1] - a[1] : a[1] - b[1]);
   const duckRows = t.duck == null ? [] : [Object.assign(
     medal("duck", "Duck Medal", fv(t, t.duck), `${duckList.length} ${duckList.length === 1 ? "player" : "players"}`),
@@ -644,7 +676,7 @@ function renderAchievements(q) {
   })();
   const duckTh = () => {   // "Ducks" = on how many tracks the player is at or under the duck time
     const on = asort.key === "ducks";
-    return el("th", { className: "num sortable", tabIndex: 0, title: "Tracks where the player is at or faster than the Duck Medal time (cheated time)",
+    return el("th", { className: "num sortable", tabIndex: 0, title: "Tracks where the player is faster than the Duck Medal time (cheated time)",
       textContent: "Duck Medals" + (on ? (asort.dir === "asc" ? " ▲" : " ▼") : ""),
       ariaSort: on ? (asort.dir === "asc" ? "ascending" : "descending") : "none",
       onclick: () => { Object.assign(asort, on ? { dir: asort.dir === "desc" ? "asc" : "desc" } : { key: "ducks", dir: "desc" }); render(); },
@@ -768,7 +800,7 @@ function renderMerge() {
 }
 
 const NOTES = {
-  common: "A time faster than or equal to the STM (or, on stunt tracks, a score higher than or equal to it) counts as a beat; each player counts at most once per track. Super Gold, Super Silver and Super Bronze lie 12.5%, 25% and 50% of the way from the STM towards the track's author medal (RTM), rounded up. The Duck Medal is a per-track time faster than the STM (a cheated time, from ducks.csv); you have it on a track when your time is faster than or equal to it.",
+  common: "A time faster than or equal to the STM (or, on stunt tracks, a score higher than or equal to it) counts as a beat; each player counts at most once per track. Super Gold, Super Silver and Super Bronze lie 12.5%, 25% and 50% of the way from the STM towards the track's author medal (RTM), rounded up. The Duck Medal is a per-track time faster than the STM (a cheated time, from ducks.csv); you only have it on a track when your time is faster than it (equalling it does not count).",
   tmx: "Data: replays uploaded to tmuf.exchange and tmnf.exchange. Players are matched by name, because user ids differ between tmuf and tmnf.",
   ul: "Data: the official in-game leaderboards via the UnitedLadder API (api.ul.unitedascenders.xyz); players are matched by game login. Medal results are read from the leaderboards down to the Super Bronze time, so there is no \"slower than Super Bronze\" section.",
 };
