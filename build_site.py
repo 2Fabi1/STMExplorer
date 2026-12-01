@@ -12,6 +12,8 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+import identities
+
 HERE = Path(__file__).parent
 
 
@@ -44,9 +46,18 @@ def build(files, out=None, events=None, meta=None) -> Path:
     html = (HERE / "template.html").read_text(encoding="utf-8")
     html = (html.replace("__GENERATED__", now.strftime("%Y-%m-%d %H:%M"))
                 .replace("__BUILD__", now.strftime("%Y%m%d%H%M%S")))      # cache-buster for site-data.json
+    # exchange name <-> United Ladder login pairs for the "Merge" leaderboard (see identities.py)
+    links = identities.match(data)
+    match_csv = out.with_name("merge-matches.csv")
+    with open(match_csv, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["exchange_name", "ul_login", "score", "how"])
+        w.writerows([m["name"], m["login"], m["score"], m["how"]] for m in links)
     # the data lives next to the page in site-data.json, which the page fetches when it opens
     site_data = out.with_name("site-data.json")
-    for path, text in ((site_data, _embed({"data": data, "events": events or [], "meta": meta or {}, "ducks": load_ducks()})), (out, html)):
+    payload = {"data": data, "events": events or [], "meta": meta or {}, "ducks": load_ducks(),
+               "links": [[m["exchange"], m["login"]] for m in links]}
+    for path, text in ((site_data, _embed(payload)), (out, html)):
         tmp = path.with_name(path.name + ".tmp")    # write + rename so a server never serves half a file
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, path)

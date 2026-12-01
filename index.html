@@ -175,7 +175,7 @@
       <button data-view="improvements" aria-pressed="false">Improvements</button>
       <button data-view="news" aria-pressed="false">New STMs</button>
       <button data-view="achievements" aria-pressed="false">Achievements</button>
-      <button data-view="merge" aria-pressed="false">Merge</button>
+      <button data-view="merge" aria-pressed="false">Manual merge</button>
     </div>
     <input type="search" id="q" placeholder="Search player or track…" aria-label="Search">
   </div>
@@ -204,14 +204,15 @@ const DUCKS = window.SITE_DATA.ducks || {};   // track name -> duck time in ms (
 // A Duck Medal needs a time that actually BEATS the duck time; equalling it does not count (unlike the STM).
 const beatsDuck = (t, v) => t.duck != null && (t.mode === "score" ? v > t.duck : v < t.duck);
 // mediocre_man: exchange name on tmx, game login on United Ladder (his times match the UL login "judge-judy").
-const SOLO_DUCK = { tmx: p => p.name.toLowerCase() === "mediocre_man", ul: p => p.id === "judge-judy" };
+const SOLO_DUCK = { tmx: p => p.name.toLowerCase() === "mediocre_man", ul: p => p.id === "judge-judy",
+                    mrg: p => (p.exName || "").toLowerCase() === "mediocre_man" || p.ulId === "judge-judy" };
 // Tracks highlighted in the Tracks view: mediocre_man has the Duck Medal on at least one source (exchange or United
 // Ladder) and nobody else has it on either source.
 let soloAll = null;
 function soloTracks() {
   if (soloAll) return soloAll;
   const st = {};
-  for (const [s] of SOURCES) for (const t of getAll(s).tracks) {
+  for (const [s] of SOURCES) if (s !== "mrg") for (const t of getAll(s).tracks) {   // "mrg" only repeats what these two say
     if (t.duck == null) continue;
     const x = st[t.name] || (st[t.name] = { him: false, others: false });
     x.him = x.him || t.duckHim; x.others = x.others || t.duckOthers;
@@ -272,15 +273,57 @@ function merge(sets, source) {
   }
   const players = [...byId.values()].map(p => ({ ...p, count: Object.keys(p.times).length }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  // who has each Duck Medal in this source: mediocre_man and/or anybody else (see soloTracks)
-  const isSolo = SOLO_DUCK[source];
+  flagDucks(tracks, players, SOLO_DUCK[source]);
+  return { label: "All", tracks, players };
+}
+
+// Who has each Duck Medal in a dataset: mediocre_man and/or anybody else (see soloTracks).
+function flagDucks(tracks, players, isSolo) {
   for (const t of tracks) {
     if (t.duck == null) continue;
     const holders = players.filter(p => p.times[t.name] != null && beatsDuck(t, p.times[t.name]));
     t.duckHim = holders.some(isSolo);
     t.duckOthers = holders.some(p => !isSolo(p));
   }
-  return { label: "All", tracks, players };
+}
+
+// The "Merge" leaderboard: every United Ladder player together with their matched exchange account (build_site.py pairs
+// them up from their identical times, see identities.py). A player's result on a track is the better of the official
+// record and the exchange replay; players without a match simply appear with what they have.
+const LINKS = window.SITE_DATA.links || [];     // [exchange name (lower case), United Ladder login (lower case)]
+// "exchange name / United Ladder login"; "–" marks the side we have no account for (written once when both are the same)
+const pairName = (ex, login) => ex && login && ex.trim().toLowerCase() === login.trim().toLowerCase() ? ex : `${ex || "–"} / ${login || "–"}`;
+function buildMerged() {
+  const tm = getAll("tmx"), ul = getAll("ul");
+  const tracks = new Map([...tm.tracks, ...ul.tracks].map(t => [t.name, t]));   // United Ladder's copy wins
+  const exOf = new Map(LINKS.map(([ex, login]) => [login, ex]));
+  const exPlayers = new Map(tm.players.map(p => [p.id, p]));
+  const better = (t, a, b) => t.mode === "score" ? Math.max(a, b) : Math.min(a, b);
+  const combine = (...ps) => {
+    const best = {}, times = {}, miss = {};
+    for (const p of ps) for (const src of [p.times, p.miss || {}]) for (const n in src) {
+      const t = tracks.get(n);
+      if (t) best[n] = n in best ? better(t, best[n], src[n]) : src[n];
+    }
+    for (const n in best) { const t = tracks.get(n); (within(t, best[n], t.set) ? times : miss)[n] = best[n]; }
+    return { times, miss };
+  };
+  const players = [], taken = new Set();
+  for (const u of ul.players) {
+    const x = exPlayers.get(exOf.get(u.id));
+    if (x) taken.add(x.id);
+    players.push({ id: "m:" + u.id, name: pairName(x ? x.name : null, u.name), nick: u.nick, ulId: u.id,
+                   exName: x ? x.name : null, ...combine(...(x ? [u, x] : [u])) });
+  }
+  for (const x of tm.players) if (!taken.has(x.id))
+    players.push({ id: "m:x:" + x.id, name: pairName(x.name, null), nick: x.nick, ulId: null, exName: x.name, ...combine(x) });
+  for (const p of players) p.count = Object.keys(p.times).length;
+  players.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const beaten = {};
+  for (const p of players) for (const n in p.times) beaten[n] = (beaten[n] || 0) + 1;
+  const list = [...tracks.values()].map(t => ({ ...t, beaten_by: beaten[t.name] || 0 }));
+  flagDucks(list, players, SOLO_DUCK.mrg);
+  return { label: "All", tracks: list, players };
 }
 
 // The same data restricted to the tracks matching `pred`; players are re-counted on that subset.
@@ -295,6 +338,7 @@ function derive(all, label, pred) {
 const DATASETS = [["U", "United", "United STM: Nadeo + Star tracks"], ["N", "Nations", "Nations STM"],
                   ["P", "Puzzle", "Puzzle STM"], ["S", "Stunt", "Stunt STM"], ["ALL", "All", "Everything combined"]];
 const SOURCES = [["tmx", "Exchange replays"], ["ul", "United Ladder"]].filter(([s]) => DATA.some(d => (d.source || "tmx") === s));
+if (SOURCES.length === 2) SOURCES.push(["mrg", "Merge"]);      // best of both, needs both
 let source = SOURCES[0][0], all, ach = {}, cur;
 let ds = "U", sub = { diff: null, env: null };      // selected dataset; United filters (null = All)
 
@@ -309,7 +353,7 @@ function pickDataset() {
   cur = derive(all, label, pred);
 }
 const allCache = {};   // merged dataset per source (Merge mode needs both at once)
-const getAll = (s) => allCache[s] || (allCache[s] = merge(DATA.filter(d => (d.source || "tmx") === s), s));
+const getAll = (s) => allCache[s] || (allCache[s] = s === "mrg" ? buildMerged() : merge(DATA.filter(d => (d.source || "tmx") === s), s));
 function pickSource(s) {
   source = s;
   all = getAll(s);
@@ -342,7 +386,7 @@ function renderStats() {
   const beaten = cur.tracks.filter(t => t.beaten_by > 0).length;
   const replays = cur.tracks.reduce((a, t) => a + t.replays, 0);
   const items = [[cur.tracks.length, "tracks"],
-    [replays.toLocaleString(), source === "ul" ? "records on the leaderboards" : "replays checked"],
+    [replays.toLocaleString(), source === "tmx" ? "replays checked" : "records on the leaderboards"],
     [cur.players.length, "players beating ≥1 STM"], [`${beaten}/${cur.tracks.length}`, "tracks beaten by someone"]];
   $("#stats").replaceChildren(...items.map(([b, s]) => el("div", { className: "stat" }, el("b", { textContent: b }), el("span", { textContent: s }))));
 }
@@ -423,7 +467,7 @@ function renderTracks(q) {
       `Highlighted in red: ${solo} ${solo === 1 ? "track where" : "tracks where"} only mediocre_man has the Duck Medal (checked on both United Ladder and the exchange).` })] : []),
     el("table", {}, el("thead", {}, el("tr", {},
     th("Track", "name", ""), el("th", { className: "num", textContent: "STM" }),
-    th(source === "ul" ? "Records" : "Replays", "replays"), th("Beat it", "beaten_by"),
+    th(source === "tmx" ? "Replays" : "Records", "replays"), th("Beat it", "beaten_by"),
     th("Players/STM", "pps"))), tbody)];
 }
 
@@ -459,8 +503,19 @@ function renderImprovements(q) {
 // --- New STMs: a feed of the STMs detected by the daily update (the event log written by update.py)
 function renderNew(q) {
   const tmap = setOf(cur);
-  const list = EVENTS.filter(e => e.source === source && tmap[e.track] &&
+  let list = EVENTS.filter(e => (source === "mrg" || e.source === source) && tmap[e.track] &&
     (!q || e.player.toLowerCase().includes(q) || (e.nick || "").toLowerCase().includes(q) || e.track.toLowerCase().includes(q)));
+  if (source === "mrg") {   // events of both sources, shown once per merged player and track (the earliest detection)
+    const who = new Map();
+    for (const p of all.players) { if (p.ulId) who.set("ul:" + p.ulId, p); if (p.exName) who.set("tmx:" + p.exName.toLowerCase(), p); }
+    const seen = new Map();
+    for (const e of [...list].sort((a, b) => Date.parse(a.t) - Date.parse(b.t))) {
+      const p = who.get(`${e.source}:${e.player.toLowerCase()}`);
+      const k = `${p ? p.id : e.source + e.player}|${e.track}`;
+      if (!seen.has(k)) seen.set(k, p ? { ...e, player: p.name, nick: p.nick, id: p.id } : e);
+    }
+    list = [...seen.values()];
+  }
 
   if (!list.length) {
     const since = META.since ? new Date(META.since).toLocaleDateString() : "";
@@ -476,7 +531,7 @@ function renderNew(q) {
     const t = tmap[e.track];
     fbody.append(el("tr", {},
       el("td", { textContent: new Date(e.t).toLocaleDateString() }),
-      nameCell(e.player, e.nick, e.player.toLowerCase()),
+      nameCell(e.player, e.nick, source === "mrg" && String(e.id).startsWith("m:") ? e.id : e.player.toLowerCase()),
       el("td", {}, el("a", { href: link(t), target: "_blank", rel: "noopener", textContent: e.track })),
       el("td", { className: "num", textContent: fv(t, e.value) }),
       el("td", { className: "num", textContent: delta(t, e.value) })));
@@ -505,7 +560,7 @@ const asort = { key: "default", dir: "desc" };        // "default" = most tags d
 
 // United Ladder medal results are read gradually (see update.py); say so while some tracks still lack them.
 function medalCoverageNote(level) {
-  if (source !== "ul" || level.id === "stm") return "";
+  if (source === "tmx" || level.id === "stm") return "";
   const have = all.tracks.filter(t => t.medals_at).length;
   return have >= all.tracks.length ? "" : ` · medal data covers ${have} of ${all.tracks.length} tracks so far`;
 }
@@ -803,9 +858,11 @@ const NOTES = {
   common: "A time faster than or equal to the STM (or, on stunt tracks, a score higher than or equal to it) counts as a beat; each player counts at most once per track. Super Gold, Super Silver and Super Bronze lie 12.5%, 25% and 50% of the way from the STM towards the track's author medal (RTM), rounded up. The Duck Medal is a per-track time faster than the STM (a cheated time, from ducks.csv); you only have it on a track when your time is faster than it (equalling it does not count).",
   tmx: "Data: replays uploaded to tmuf.exchange and tmnf.exchange. Players are matched by name, because user ids differ between tmuf and tmnf.",
   ul: "Data: the official in-game leaderboards via the UnitedLadder API (api.ul.unitedascenders.xyz); players are matched by game login. Medal results are read from the leaderboards down to the Super Bronze time, so there is no \"slower than Super Bronze\" section.",
+  mrg: `Data: the exchange replays and the official leaderboards combined. Each player's result on a track is the better of their official record and their exchange replay. Exchange names and game logins are paired automatically by comparing their exact times (identical results on several tracks, with similar names as a hint): ${LINKS.length} players were matched; the rest appear with what they have. Matches are listed in merge-matches.csv.`,
 };
 const SUBS = { tmx: "How many tracks each player has a replay faster than the STM · data from tmuf.exchange & tmnf.exchange",
-               ul: "How many tracks each player has an official record faster than the STM · data from UnitedLadder" };
+               ul: "How many tracks each player has an official record faster than the STM · data from UnitedLadder",
+               mrg: "How many tracks each player beats the STM on, taking the better of their official record and their exchange replay" };
 
 function render() {
   const q = $("#q").value.trim().toLowerCase();
@@ -814,7 +871,7 @@ function render() {
   $("#note").textContent = merging
     ? "Merged: a track counts as beaten if either your United Ladder record or your exchange replay is at or under the STM. " + NOTES.common
     : `${NOTES.common} ${NOTES[source]}`;
-  $("#gen").textContent = META.updated ? `Data updated ${new Date(META.updated).toLocaleString()}.` : "Generated 2026-11-26 14:41.";
+  $("#gen").textContent = META.updated ? `Data updated ${new Date(META.updated).toLocaleString()}.` : "Generated 2026-12-01 23:20.";
   $("#stats").hidden = view === "achievements" || merging;
   if (!$("#stats").hidden) renderStats();
   $("#out").replaceChildren(...({ players: renderPlayers, tracks: renderTracks, improvements: renderImprovements,
@@ -880,7 +937,7 @@ render();
 </script>
 <script>
 // Fetch the data, then run the page code above (kept in the type="text/plain" block so it waits for the data).
-fetch("site-data.json?v=20261126144132")
+fetch("site-data.json?v=20261201232027")
   .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
   .then(d => { window.SITE_DATA = d; const s = document.createElement("script");
                s.textContent = document.getElementById("app").textContent; document.body.append(s); })

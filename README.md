@@ -98,6 +98,7 @@ are constants at the top of `update.py`.
 * `count_beats.py` — the scraper for one dataset; `build_site.py` + `template.html` — the page
 * `tracks*.txt` — track lists (`name  map-uid  exchange-id  STM`); edit these to add tracks
 * `*.json`, `results*.csv` — committed snapshots (seed data) from the manual runs
+* `identities.py`, `identity-overrides.csv` — the **Merge** leaderboard (third source button) combines the exchange replays with the official United Ladder records. Exchange names and game logins rarely look alike, so `identities.py` pairs them by their results: identical exact times on rare track results are strong evidence (a similar name only adds a little), and each player is paired at most once. A player's result on a track is the better of the two. The pairs are written to `merge-matches.csv` on every build; fix a wrong or missing pair in `identity-overrides.csv` (`exchange,login` forces a pair; an empty login blocks that exchange name from matching). The older "Manual merge" tab still lets you merge one login and one name by hand.
 * `ducks.csv` (`track,duck`) — a duck time per track, faster than the STM (United tracks only for now). The Tracks view and the track popup show it, and Achievements has a Ducks column counting the tracks where a player is at or under the duck time. Edit the CSV and redeploy to change it.
 * `data/` (git-ignored) — live state: current snapshots, `events.json`, `meta.json`, `index.html`, `stm-data.csv`, `logs/`
 
