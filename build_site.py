@@ -47,12 +47,17 @@ def build(files, out=None, events=None, meta=None) -> Path:
     html = (html.replace("__GENERATED__", now.strftime("%Y-%m-%d %H:%M"))
                 .replace("__BUILD__", now.strftime("%Y%m%d%H%M%S")))      # cache-buster for site-data.json
     # exchange name <-> United Ladder login pairs for the "Merge" leaderboard (see identities.py)
-    links = identities.match(data)
+    # The pairs are sticky: merge-matches.csv from the last build (next to the output, else the committed copy) is read
+    # back, kept as it is, and only accounts without a pair are matched afresh.
     match_csv = out.with_name("merge-matches.csv")
-    with open(match_csv, "w", newline="", encoding="utf-8-sig") as f:
+    links = identities.match(data, previous=identities.read_matches(match_csv, HERE / "merge-matches.csv"))
+    tmp_csv = match_csv.with_name(match_csv.name + ".tmp")
+    with open(tmp_csv, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f)
         w.writerow(["exchange_name", "ul_login", "score", "how"])
         w.writerows([m["name"], m["login"], m["score"], m["how"]] for m in links)
+    os.replace(tmp_csv, match_csv)
+    links = [m for m in links if m["present"]]        # the page only needs the pairs whose accounts are in the data
     # the data lives next to the page in site-data.json, which the page fetches when it opens
     site_data = out.with_name("site-data.json")
     payload = {"data": data, "events": events or [], "meta": meta or {}, "ducks": load_ducks(),

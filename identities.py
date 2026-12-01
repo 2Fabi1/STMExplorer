@@ -76,8 +76,24 @@ def load_overrides(path: Path = OVERRIDES) -> tuple[dict, set]:
     return forced, blocked
 
 
-def match(data: list, overrides: Path = OVERRIDES) -> list[dict]:
-    """Matches as [{"exchange": key, "login": key, "name", "score", "how"}], strongest first."""
+def read_matches(*paths: Path) -> list[dict]:
+    """The pairs saved by the last build (merge-matches.csv); the first of `paths` that exists is used."""
+    for path in paths:
+        if path and Path(path).exists():
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                return [{"exchange": (r.get("exchange_name") or "").lower(), "login": (r.get("ul_login") or "").lower(),
+                         "name": r.get("exchange_name") or "", "score": float(r.get("score") or 0), "how": r.get("how") or "auto"}
+                        for r in csv.DictReader(f) if r.get("exchange_name") and r.get("ul_login")]
+    return []
+
+
+def match(data: list, overrides: Path = OVERRIDES, previous: list | None = None) -> list[dict]:
+    """Matches as [{"exchange": key, "login": key, "name", "score", "how", "present"}], strongest first.
+
+    `previous` are the pairs saved by the last build: they are kept as they are (sticky), even if the data moves on or one
+    account disappears from the data ("present" says whether both accounts are in the data right now). Only accounts that
+    are not paired yet are matched afresh. identity-overrides.csv always wins: a forced pair replaces whatever the
+    accounts were paired with, and a blocked exchange name loses its pair."""
     tmx, ul = _collect(data)
     forced, blocked = load_overrides(overrides)
 
@@ -124,19 +140,29 @@ def match(data: list, overrides: Path = OVERRIDES) -> list[dict]:
         return bonus >= 1.0 and s >= MIN_SCORE_NAMED and s + bonus >= 2.5 and s + bonus >= lead * runner_up_total(k, u)
 
     out, used_t, used_u = [], set(), set()
-    for ex, login in forced.items():                      # manual pairs first
+    for ex, login in forced.items():                      # 1. manual pairs always win
         if ex in tmx and login in ul:
             out.append({"exchange": ex, "login": login, "name": tmx[ex]["name"], "score": round(score.get((ex, login), 0.0), 2), "how": "manual"})
             used_t.add(ex)
             used_u.add(login)
+    for r in previous or []:                              # 2. keep the pairs found before (manual ones come from the overrides)
+        ex, login = r["exchange"], r["login"]
+        if r["how"] == "manual" or ex in used_t or login in used_u or ex in blocked or ex in forced:
+            continue
+        out.append({"exchange": ex, "login": login, "name": tmx[ex]["name"] if ex in tmx else r["name"],
+                    "score": round(score.get((ex, login), r["score"]), 2), "how": r["how"]})
+        used_t.add(ex)
+        used_u.add(login)
     ranked = sorted(((s + _name_bonus(tmx[k], u, ul[u]), s, k, u) for (k, u), s in score.items()), reverse=True)
-    for total, s, k, u in ranked:
+    for total, s, k, u in ranked:                         # 3. match what is left
         if k in used_t or u in used_u or k in blocked or k not in tmx:
             continue
         if accept(k, u, s):
             out.append({"exchange": k, "login": u, "name": tmx[k]["name"], "score": round(s, 2), "how": "auto"})
             used_t.add(k)
             used_u.add(u)
+    for m in out:
+        m["present"] = m["exchange"] in tmx and m["login"] in ul
     return out
 
 
