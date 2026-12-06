@@ -201,8 +201,8 @@ const DATA = window.SITE_DATA.data;
 const EVENTS = window.SITE_DATA.events;   // new STMs detected by the daily update (see update.py)
 const META = window.SITE_DATA.meta;       // update timestamps
 const DUCKS = window.SITE_DATA.ducks || {};   // track name -> duck time in ms (ducks.csv); faster than the STM
-// A Duck Medal needs a time that actually BEATS the duck time; equalling it does not count (unlike the STM).
-const beatsDuck = (t, v) => t.duck != null && (t.mode === "score" ? v > t.duck : v < t.duck);
+// A Duck Medal needs a time faster than or equal to the duck time (like the STM).
+const hasDuck = (t, v) => t.duck != null && (t.mode === "score" ? v >= t.duck : v <= t.duck);
 // mediocre_man: exchange name on tmx, game login on United Ladder (his times match the UL login "judge-judy").
 const SOLO_DUCK = { tmx: p => p.name.toLowerCase() === "mediocre_man", ul: p => p.id === "judge-judy",
                     mrg: p => (p.exName || "").toLowerCase() === "mediocre_man" || p.ulId === "judge-judy" };
@@ -281,7 +281,7 @@ function merge(sets, source) {
 function flagDucks(tracks, players, isSolo) {
   for (const t of tracks) {
     if (t.duck == null) continue;
-    const holders = players.filter(p => p.times[t.name] != null && beatsDuck(t, p.times[t.name]));
+    const holders = players.filter(p => p.times[t.name] != null && hasDuck(t, p.times[t.name]));
     t.duckHim = holders.some(isSolo);
     t.duckOthers = holders.some(p => !isSolo(p));
   }
@@ -406,7 +406,7 @@ function renderPlayers(q) {
     tbody.append(tr);
     if (open.has(p.id)) {
       const chip = (name, v, miss, far) => {
-        const t = tmap[name], duck = !miss && beatsDuck(t, v);   // beats the Duck Medal time
+        const t = tmap[name], duck = !miss && hasDuck(t, v);   // beats the Duck Medal time
         return el("a", { className: "chip" + (miss ? " miss" : "") + (far != null ? ` tier${far}` : "") + (duck ? " duck" : ""),
           href: link(t), target: "_blank", rel: "noopener" },
           ...(duck ? [el("i", { className: "dk" })] : []),
@@ -583,7 +583,7 @@ function achievementData(level) {
     for (const tg of tags) { let c = 0; for (const name of qual) if (tg.names.has(name)) c++; n[tg.id] = c; }
     // ducks: tracks where the player is at or under the duck time (always an STM result, so it is in p.times)
     let ducks = 0;
-    for (const name in p.times) { const t = tmap[name]; if (t && beatsDuck(t, p.times[name])) ducks++; }
+    for (const name in p.times) { const t = tmap[name]; if (t && hasDuck(t, p.times[name])) ducks++; }
     return { id: p.id, name: p.name, nick: p.nick, n, ducks };
   });
   return (ach[level] = { tags, players, duckTotal: all.tracks.filter(t => t.duck != null).length });
@@ -634,7 +634,7 @@ function showDuckPop(t, list, anchor) {
   if (!duckPop) { duckPop = el("div", { className: "duckpop", hidden: true }); document.body.append(duckPop); }
   const MAX = 25;
   duckPop.replaceChildren(
-    el("div", { className: "dhead", textContent: list.length ? `Players with the Duck Medal (faster than ${fv(t, t.duck)})` : "Nobody has the Duck Medal yet" }),
+    el("div", { className: "dhead", textContent: list.length ? `Players with the Duck Medal (${fv(t, t.duck)} or better)` : "Nobody has the Duck Medal yet" }),
     ...list.slice(0, MAX).map(([name, v]) => el("div", { className: "drow" }, el("span", { textContent: name }), el("b", { textContent: fv(t, v) }))),
     ...(list.length > MAX ? [el("div", { className: "dhead", textContent: `+${list.length - MAX} more` })] : []));
   duckPop.hidden = false;
@@ -653,7 +653,7 @@ function openTrack(t) {
     ...(hint ? [el("span", { className: "muted", textContent: hint })] : []));
   const lim = (f) => fv(t, medalLimit(t, f));
   // players at or under the duck time, best first; shown in a hover list on the Ducks row
-  const duckList = t.duck == null ? [] : all.players.filter(p => p.times[t.name] != null && beatsDuck(t, p.times[t.name]))
+  const duckList = t.duck == null ? [] : all.players.filter(p => p.times[t.name] != null && hasDuck(t, p.times[t.name]))
     .map(p => [p.name, p.times[t.name]]).sort((a, b) => t.mode === "score" ? b[1] - a[1] : a[1] - b[1]);
   const duckRows = t.duck == null ? [] : [Object.assign(
     medal("duck", "Duck Medal", fv(t, t.duck), `${duckList.length} ${duckList.length === 1 ? "player" : "players"}`),
@@ -731,7 +731,7 @@ function renderAchievements(q) {
   })();
   const duckTh = () => {   // "Ducks" = on how many tracks the player is at or under the duck time
     const on = asort.key === "ducks";
-    return el("th", { className: "num sortable", tabIndex: 0, title: "Tracks where the player is faster than the Duck Medal time (cheated time)",
+    return el("th", { className: "num sortable", tabIndex: 0, title: "Tracks where the player is at or faster than the Duck Medal time (cheated time)",
       textContent: "Duck Medals" + (on ? (asort.dir === "asc" ? " ▲" : " ▼") : ""),
       ariaSort: on ? (asort.dir === "asc" ? "ascending" : "descending") : "none",
       onclick: () => { Object.assign(asort, on ? { dir: asort.dir === "desc" ? "asc" : "desc" } : { key: "ducks", dir: "desc" }); render(); },
@@ -855,7 +855,7 @@ function renderMerge() {
 }
 
 const NOTES = {
-  common: "A time faster than or equal to the STM (or, on stunt tracks, a score higher than or equal to it) counts as a beat; each player counts at most once per track. Super Gold, Super Silver and Super Bronze lie 12.5%, 25% and 50% of the way from the STM towards the track's author medal (RTM), rounded up. The Duck Medal is a per-track time faster than the STM (a cheated time, from ducks.csv); you only have it on a track when your time is faster than it (equalling it does not count).",
+  common: "A time faster than or equal to the STM (or, on stunt tracks, a score higher than or equal to it) counts as a beat; each player counts at most once per track. Super Gold, Super Silver and Super Bronze lie 12.5%, 25% and 50% of the way from the STM towards the track's author medal (RTM), rounded up. The Duck Medal is a per-track time faster than the STM (a cheated time, from ducks.csv); you have it on a track when your time is faster than or equal to it.",
   tmx: "Data: replays uploaded to tmuf.exchange and tmnf.exchange. Players are matched by name, because user ids differ between tmuf and tmnf.",
   ul: "Data: the official in-game leaderboards via the UnitedLadder API (api.ul.unitedascenders.xyz); players are matched by game login. Medal results are read from the leaderboards down to the Super Bronze time, so there is no \"slower than Super Bronze\" section.",
   mrg: `Data: the exchange replays and the official leaderboards combined. Each player's result on a track is the better of their official record and their exchange replay. Exchange names and game logins are paired automatically by comparing their exact times (identical results on several tracks, with similar names as a hint): ${LINKS.length} players were matched; the rest appear with what they have. Matches are listed in merge-matches.csv.`,
@@ -871,7 +871,7 @@ function render() {
   $("#note").textContent = merging
     ? "Merged: a track counts as beaten if either your United Ladder record or your exchange replay is at or under the STM. " + NOTES.common
     : `${NOTES.common} ${NOTES[source]}`;
-  $("#gen").textContent = META.updated ? `Data updated ${new Date(META.updated).toLocaleString()}.` : "Generated 2026-12-01 23:24.";
+  $("#gen").textContent = META.updated ? `Data updated ${new Date(META.updated).toLocaleString()}.` : "Generated 2026-12-06 23:59.";
   $("#stats").hidden = view === "achievements" || merging;
   if (!$("#stats").hidden) renderStats();
   $("#out").replaceChildren(...({ players: renderPlayers, tracks: renderTracks, improvements: renderImprovements,
@@ -937,7 +937,7 @@ render();
 </script>
 <script>
 // Fetch the data, then run the page code above (kept in the type="text/plain" block so it waits for the data).
-fetch("site-data.json?v=20261201232418")
+fetch("site-data.json?v=20261206235954")
   .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
   .then(d => { window.SITE_DATA = d; const s = document.createElement("script");
                s.textContent = document.getElementById("app").textContent; document.body.append(s); })
